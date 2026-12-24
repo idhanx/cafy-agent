@@ -39,5 +39,10 @@ file
 # OS
 .DS_Store
 Thumbs.db
+# Local database: holds user accounts and uploaded resumes
+*.db
+*.db-wal
+*.db-shm
+
 # Uploaded original resumes (personal data)
 backend/uploaded_resumes/
