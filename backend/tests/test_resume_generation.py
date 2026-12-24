@@ -142,8 +142,8 @@ class TestResumeGeneration(unittest.TestCase):
         response = mock.Mock(status_code=200)
         response.json.return_value = {"choices": [{"message": {"content": json.dumps(rewritten)}}]}
 
-        with mock.patch.dict("os.environ", {"GROQ_API_KEY": "test-key"}), \
-             mock.patch("backend.resume_generation_service.requests.post", return_value=response) as post:
+        with mock.patch.dict("os.environ", {"GROQ_API_KEY": "test-key", "LLM_PROVIDER": "groq"}), \
+             mock.patch("backend.llm.requests.post", return_value=response) as post:
             result = self.service.rewrite_full(tailored, {"title": "Engineer"}, SkillExtractor())
 
         sent = post.call_args.kwargs["json"]["messages"][1]["content"]
@@ -154,17 +154,14 @@ class TestResumeGeneration(unittest.TestCase):
         )
         self.assertEqual(result["resume"]["education"][1]["description"], "Existing description.")
 
-    def test_generation_fills_missing_education_description_from_degree(self):
-        data = self.service._ensure_education_descriptions({
-            "education": [
-                {"degree": "B.Tech Information Technology", "institution": "Example University", "description": ""},
-                {"degree": "BSc Computer Science", "institution": "Example College"},
-                {"degree": "BSc Information Technology", "description": "Provided description."},
-            ]
-        })
-        self.assertIn("software development", data["education"][0]["description"])
-        self.assertIn("algorithms", data["education"][1]["description"])
-        self.assertEqual(data["education"][2]["description"], "Provided description.")
+    def test_missing_education_description_is_left_empty(self):
+        """Without AI, a degree with no description gets none: coursework must not be made up."""
+        resume = {"candidate_name": "Test Candidate", "education": [
+            {"degree": "BSc Computer Science", "institution": "Example College"},
+            {"degree": "BSc Information Technology", "description": "Provided description."}]}
+        with mock.patch.object(self.service, "update_artifacts", return_value={}):
+            result = self.service.generate(resume, {"id": "j1", "title": "Engineer"})
+        self.assertEqual([e.get("description") or "" for e in result["resume"]["education"]], ["", "Provided description."])
 
     def test_docx_includes_projects_and_excludes_certifications(self):
         data = {

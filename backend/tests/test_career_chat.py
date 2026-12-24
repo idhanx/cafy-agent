@@ -136,8 +136,8 @@ class TestCareerChatService(unittest.TestCase):
         }
         cards = [{"title": "AI Engineer", "company": "Example AI", "match_score": 89}]
         context = {"database_summary": {"total_active_jobs": 1}}
-        with patch.dict(os.environ, {"groq_api_key": "test-server-key"}), patch(
-            "backend.career_chat_service.requests.post", return_value=response
+        with patch.dict(os.environ, {"groq_api_key": "test-server-key", "LLM_PROVIDER": "groq"}), patch(
+            "backend.llm.requests.post", return_value=response
         ) as post:
             answer = CareerChatService().answer("Which job fits?", "opportunities", context, cards, "strategy")
 
@@ -147,8 +147,8 @@ class TestCareerChatService(unittest.TestCase):
         self.assertIn("Example AI", request["json"]["messages"][-1]["content"])
 
     def test_missing_groq_key_returns_configuration_error(self):
-        with patch.dict(os.environ, {"groq_api_key": "", "GROQ_API_KEY": ""}, clear=True), patch(
-            "backend.career_chat_service.requests.post"
+        with patch.dict(os.environ, {"LLM_PROVIDER": "groq"}, clear=True), patch(
+            "backend.llm.requests.post"
         ) as post:
             cards = [{"title": "AI Engineer", "company": "Example AI", "match_score": 89}]
             with self.assertRaisesRegex(CareerChatError, "not configured"):
@@ -158,17 +158,17 @@ class TestCareerChatService(unittest.TestCase):
     def test_groq_http_error_does_not_return_a_fallback(self):
         response = MagicMock(status_code=401)
         response.json.return_value = {"error": {"message": "Invalid API Key"}}
-        with patch.dict(os.environ, {"GROQ_API_KEY": "test-server-key"}), patch(
-            "backend.career_chat_service.requests.post", return_value=response
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-server-key", "LLM_PROVIDER": "groq"}), patch(
+            "backend.llm.requests.post", return_value=response
         ):
-            with self.assertRaisesRegex(CareerChatError, r"Groq API error \(401\): Invalid API Key"):
+            with self.assertRaisesRegex(CareerChatError, "HTTP 401"):
                 CareerChatService().answer("Which job fits?", "opportunities", {}, [], "strategy")
 
     def test_invalid_groq_response_does_not_return_a_fallback(self):
         response = MagicMock(status_code=200)
         response.json.side_effect = ValueError("invalid json")
-        with patch.dict(os.environ, {"GROQ_API_KEY": "test-server-key"}), patch(
-            "backend.career_chat_service.requests.post", return_value=response
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-server-key", "LLM_PROVIDER": "groq"}), patch(
+            "backend.llm.requests.post", return_value=response
         ):
             with self.assertRaisesRegex(CareerChatError, "invalid response"):
                 CareerChatService().answer("Which job fits?", "opportunities", {}, [], "strategy")

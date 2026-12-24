@@ -1,11 +1,11 @@
 import json
 import logging
-import os
 import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import requests
+
+from . import llm
 
 logger = logging.getLogger("cafy.career_chat")
 
@@ -323,12 +323,8 @@ class CareerChatService:
         intent: str,
         history: Optional[List[Dict[str, str]]] = None,
     ) -> str:
-        api_key = os.getenv("groq_api_key") or os.getenv("GROQ_API_KEY")
-
-        if not api_key:
-            raise CareerChatError(
-                "Career Analyst is not configured. Add GROQ_API_KEY to the Vercel project environment variables and redeploy."
-            )
+        if not llm.provider():
+            raise CareerChatError("Career Analyst is not configured. Start Ollama or set GROQ_API_KEY.")
 
         system_prompt = (
             "You are Cafy Agent, an AI Career Analyst and job search intelligence assistant. "
@@ -385,47 +381,9 @@ class CareerChatService:
             ),
         })
 
-        model = os.getenv("GROQ_MODEL") or "openai/gpt-oss-20b"
         try:
-            response = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
-                    "model": model,
-                    "messages": messages,
-                    "temperature": 0.25,
-                    "max_tokens": 500,
-                },
-                timeout=(2, 6),
-            )
-        except requests.RequestException as err:
-            logger.warning("Groq chat request failed: %s", err)
-            raise CareerChatError(
-                "Career Analyst is temporarily unreachable. Please try again shortly."
-            ) from err
-
-        if response.status_code != 200:
-            err_msg = ""
-            try:
-                err_data = response.json()
-                err_msg = err_data.get("error", {}).get("message", "")
-            except Exception:
-                err_msg = response.text[:200]
-            logger.warning("Groq chat returned HTTP %s: %s", response.status_code, err_msg)
-            raise CareerChatError(
-                f"Groq API error ({response.status_code}): {err_msg or 'Check API key or model configuration.'}"
-            )
-
-        try:
-            payload = response.json()
-        except ValueError as err:
-            logger.warning("Groq chat returned invalid JSON")
-            raise CareerChatError("Career Analyst returned an invalid response. Please try again.") from err
-
-        choices = payload.get("choices") if isinstance(payload, dict) else None
-        message = choices[0].get("message") if isinstance(choices, list) and choices else None
-        answer = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(answer, str) or not answer.strip():
-            logger.warning("Groq chat response did not contain an answer")
-            raise CareerChatError("Career Analyst returned an empty response. Please try again.")
+            answer = llm.chat(messages, temperature=0.25, max_tokens=500, timeout=(2, 6)).text
+        except llm.LLMError as err:
+            logger.warning("Career chat request failed: %s", err)
+            raise CareerChatError(f"Career Analyst is unavailable. {err}") from err
         return strip_emojis(answer).strip()

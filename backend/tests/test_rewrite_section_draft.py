@@ -23,12 +23,12 @@ class FakeResponse:
 class TestRewriteSectionDraft(unittest.TestCase):
     def setUp(self):
         self.service = ResumeGenerationService(Path(__file__).resolve().parents[2])
-        patcher = mock.patch.dict(os.environ, {"GROQ_API_KEY": "test-key"})
+        patcher = mock.patch.dict(os.environ, {"GROQ_API_KEY": "test-key", "LLM_PROVIDER": "groq"})
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def test_empty_summary_is_drafted_from_existing_resume_facts(self):
-        with mock.patch("backend.resume_generation_service.requests.post", return_value=FakeResponse()) as post:
+        with mock.patch("backend.llm.requests.post", return_value=FakeResponse()) as post:
             out = self.service.rewrite_section("professional_summary", "  ", {"title": "Engineer"}, RESUME)
         self.assertIn("Python", out)
         sent = post.call_args.kwargs["json"]["messages"]
@@ -37,13 +37,13 @@ class TestRewriteSectionDraft(unittest.TestCase):
         self.assertIn("Skills: Python, SQL", sent[1]["content"])
 
     def test_empty_summary_with_no_resume_facts_is_refused(self):
-        with mock.patch("backend.resume_generation_service.requests.post") as post:
+        with mock.patch("backend.llm.requests.post") as post:
             with self.assertRaises(ResumeGenerationError):
                 self.service.rewrite_section("professional_summary", "", {}, {})
         post.assert_not_called()
 
     def test_empty_bullet_is_never_invented(self):
-        with mock.patch("backend.resume_generation_service.requests.post") as post:
+        with mock.patch("backend.llm.requests.post") as post:
             with self.assertRaisesRegex(ResumeGenerationError, "rough first draft"):
                 self.service.rewrite_section("bullet", "", {}, RESUME)
         post.assert_not_called()

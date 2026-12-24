@@ -14,14 +14,25 @@ import docx
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Inches, Pt, RGBColor
 from jinja2 import Environment, FileSystemLoader, Undefined
-import requests
+
+from . import llm
+from .claim_guard import unsupported_facts
+from .resume_service import ResumeService
 
 logger = logging.getLogger("cafy.resume_generation")
+SKILLS = ResumeService()
 
 
-# Active model; override with GROQ_MODEL.
-DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
-FALLBACK_GROQ_MODELS = ["openai/gpt-oss-20b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen/qwen3.8-27b"]
+MAX_REWRITE_ATTEMPTS = 2
+_TEXT = {"type": "string"}
+_ENTRIES = {"type": "array", "items": {"type": "object", "properties": {
+    "index": {"type": "integer"}, "description": _TEXT, "bullets": {"type": "array", "items": _TEXT}},
+    "required": ["index", "description", "bullets"]}}
+REWRITE_SCHEMA = {"type": "object", "properties": {
+    "professional_summary": _TEXT, "experience": _ENTRIES, "projects": _ENTRIES,
+    "education": {"type": "array", "items": {"type": "object", "properties": {"index": {"type": "integer"}, "description": _TEXT},
+                                             "required": ["index", "description"]}}},
+    "required": ["professional_summary", "experience", "projects", "education"]}
 
 
 class ResumeGenerationError(RuntimeError):
@@ -50,6 +61,7 @@ class ResumeGenerationService:
             comment_end_string="#))",
         )
         self.environment.filters["texescape"] = self._texescape
+        self.environment.filters["texurl"] = self._texurl
 
     def generate(
         self, resume: Dict[str, Any], job: Dict[str, Any], skill_extractor=None, instructions: Optional[str] = None
@@ -64,12 +76,13 @@ class ResumeGenerationService:
         # education and skills come straight from the profile.
         structured = self._validate_and_normalize({}, resume, job)
         structured["skills"] = self._rank_skills(structured["skills"], job)
+        rejected, trace = 0, None
         if skill_extractor is not None:
             try:
-                structured = self.rewrite_full(structured, job, skill_extractor, instructions)["resume"]
+                outcome = self.rewrite_full(structured, job, skill_extractor, instructions)
+                structured, rejected, trace = outcome["resume"], outcome["rejected_lines"], outcome.get("trace")
             except ResumeGenerationError as error:
                 logger.warning("Tailoring rewrite skipped, using profile text as-is: %s", error)
-        structured = self._ensure_education_descriptions(structured)
         resume_id = uuid.uuid4().hex
         # The editor renders its own PDF, so the LaTeX PDF is compiled only when it is downloaded.
         artifacts = self.update_artifacts(resume_id, structured, compile_pdf=False)
@@ -79,12 +92,7 @@ class ResumeGenerationService:
             "template": "uk-standard",
             "resume": structured,
             **artifacts,
-            "validation": {
-                "ats_friendly": True,
-                "factual_consistency": True,
-                "page_length": "1 page",
-                "unsupported_claims": [],
-            },
+            "ai": {"used": trace is not None, "rejected_lines": rejected, **(trace or {})},
         }
 
     @staticmethod
@@ -139,9 +147,8 @@ class ResumeGenerationService:
         self, section: str, content: str, job: Dict[str, Any], resume_data: Dict[str, Any]
     ) -> str:
         """AI-powered section rewrite preserving factual accuracy and tailoring to the role."""
-        api_key = os.getenv("groq_api_key") or os.getenv("GROQ_API_KEY")
-        if not api_key:
-            raise ResumeGenerationError("AI rewriting is not configured. Add GROQ_API_KEY to the environment.")
+        if not llm.provider():
+            raise ResumeGenerationError("AI rewriting is not configured. Start Ollama or set GROQ_API_KEY.")
 
         target_role = job.get("title") or "target role"
         company = job.get("company") or "the company"
@@ -167,34 +174,21 @@ class ResumeGenerationService:
             "Preserve factual truth while enhancing active phrasing and clarity. Return plain text only."
         )
         try:
-            response = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
-                    "model": os.getenv("GROQ_MODEL") or DEFAULT_GROQ_MODEL,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": f"Original text to improve:\n{content}"},
-                    ],
-                    "temperature": 0.2,
-                    "max_tokens": 1000,
-                },
-                timeout=(5, 20),
+            reply = llm.chat(
+                [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": f"Original text to improve:\n{content}"},
+                ],
+                temperature=0.2, max_tokens=1000, timeout=(5, 20),
             )
-        except requests.RequestException as err:
-            raise ResumeGenerationError("AI rewriting service is temporarily unavailable.") from err
-
-        if response.status_code != 200:
-            logger.warning("Groq section rewrite returned HTTP %s: %s", response.status_code, response.text[:500])
-            raise ResumeGenerationError(f"AI rewriting failed with status {response.status_code}.")
-
-        try:
-            rewritten = response.json()["choices"][0]["message"]["content"].strip()
-        except (KeyError, IndexError, TypeError, ValueError) as err:
-            raise ResumeGenerationError("AI rewriting returned an invalid response.") from err
-        if not rewritten:
-            raise ResumeGenerationError("AI rewriting returned empty response.")
-        return self._clean_text(rewritten)
+        except llm.LLMError as err:
+            raise ResumeGenerationError(f"AI rewriting failed: {err}") from err
+        rewritten = self._clean_text(reply.text)
+        # The same guard as the full rewrite, for drafts too: text that adds facts is refused.
+        source = content + "\n" + json.dumps(resume_data, default=str, ensure_ascii=False)
+        if self.unsupported_claims(rewritten, source, SKILLS):
+            raise ResumeGenerationError("The AI suggestion added facts that are not in your resume, so it was discarded.")
+        return rewritten
 
     @staticmethod
     def _summary_facts(resume_data: Dict[str, Any]) -> str:
@@ -228,8 +222,6 @@ class ResumeGenerationService:
         return "\n".join(lines)
 
     # Tokens that would indicate a new factual claim: numbers (metrics, years, counts).
-    _NUMBER_PATTERN = re.compile(r"\d+(?:[.,]\d+)?")
-
     def rewrite_full(
         self, tailored: Dict[str, Any], job: Dict[str, Any], skill_extractor, instructions: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -240,11 +232,12 @@ class ResumeGenerationService:
         rewritten line that introduces a number or a technology that does not appear anywhere
         in the original resume is rejected and the original line is kept.
 
-        Returns {"resume": <rewritten tailored resume>, "rejected_lines": int}.
+        If the check rejects any line, the model gets one more attempt with those reasons as feedback.
+
+        Returns {"resume": ..., "rejected_lines": int, "trace": {...}}.
         """
-        api_key = os.getenv("groq_api_key") or os.getenv("GROQ_API_KEY")
-        if not api_key:
-            raise ResumeGenerationError("AI rewriting is not configured. Add GROQ_API_KEY to the environment.")
+        if not llm.provider():
+            raise ResumeGenerationError("AI rewriting is not configured. Start Ollama or set GROQ_API_KEY.")
 
         def entry_payload(entries: Any) -> List[Dict[str, Any]]:
             return [
@@ -295,52 +288,66 @@ class ResumeGenerationService:
                 " The candidate also asked: \"" + steer + "\". Use this only to choose which existing facts to "
                 "emphasise and how to phrase them; it never permits adding facts that are not in the resume."
             )
-        try:
-            response = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
-                    "model": os.getenv("GROQ_MODEL") or DEFAULT_GROQ_MODEL,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": json.dumps(payload, ensure_ascii=True)},
-                    ],
-                    "temperature": 0.2,
-                    # Room for every bullet; a truncated reply is invalid JSON and the rewrite is lost.
-                    "max_tokens": 3000,
-                    "response_format": {"type": "json_object"},
-                },
-                timeout=(5, 45),
-            )
-        except requests.RequestException as err:
-            raise ResumeGenerationError("AI rewriting service is temporarily unavailable.") from err
-        if response.status_code != 200:
-            raise ResumeGenerationError(f"AI rewriting failed with status {response.status_code}.")
-        try:
-            rewritten = json.loads(response.json()["choices"][0]["message"]["content"])
-        except (KeyError, IndexError, TypeError, ValueError) as err:
-            raise ResumeGenerationError("AI rewriting returned an invalid structure.") from err
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=True)},
+        ]
+        trace: Dict[str, Any] = {"attempts": 0, "input_tokens": 0, "output_tokens": 0, "seconds": 0.0, "first_pass_rejected": 0}
+        best: Optional[Dict[str, Any]] = None
+        for attempt in range(MAX_REWRITE_ATTEMPTS):
+            try:
+                # max_tokens leaves room for every bullet; a truncated reply is invalid JSON and the rewrite is lost.
+                reply = llm.chat(messages, schema=REWRITE_SCHEMA, temperature=0.2, max_tokens=3000, timeout=(5, 45))
+                rewritten = json.loads(reply.text)
+                if not isinstance(rewritten, dict):
+                    raise ValueError("not an object")
+            except (llm.LLMError, ValueError) as err:
+                if best:
+                    break
+                reason = err if isinstance(err, llm.LLMError) else "invalid structure returned"
+                raise ResumeGenerationError(f"AI rewriting failed: {reason}") from err
+            trace.update(attempts=attempt + 1, provider=reply.provider, model=reply.model)
+            trace["input_tokens"] += reply.input_tokens
+            trace["output_tokens"] += reply.output_tokens
+            trace["seconds"] = round(trace["seconds"] + reply.seconds, 2)
+            outcome = self.merge_rewrite(tailored, rewritten, skill_extractor)
+            if attempt == 0:
+                trace["first_pass_rejected"] = outcome["rejected_lines"]
+            if best is None or outcome["rejected_lines"] < best["rejected_lines"]:
+                best = outcome
+            if not outcome["rejected_lines"]:
+                break
+            messages = messages[:2] + [
+                {"role": "assistant", "content": reply.text},
+                {"role": "user", "content": "These additions are not supported by the resume: "
+                 + ", ".join(outcome["rejected_terms"]) + ". Return the full JSON again without them."},
+            ]
+        return {**best, "trace": trace}
 
-        return self.merge_rewrite(tailored, rewritten, skill_extractor)
+    @classmethod
+    def unsupported_claims(cls, text: str, source: str, skill_extractor) -> List[str]:
+        """Numbers, technologies, employers, seniority and credentials in ``text`` that ``source`` does not support."""
+        lowered, original = text.lower(), source.lower()
+        skills = {s.lower() for s in skill_extractor.extract_skills(lowered)} - {
+            s.lower() for s in skill_extractor.extract_skills(original)}
+        return sorted(unsupported_facts(text, source) | skills)
 
     @classmethod
     def merge_rewrite(cls, tailored: Dict[str, Any], rewritten: Dict[str, Any], skill_extractor) -> Dict[str, Any]:
         """Apply AI-rewritten text onto ``tailored``, keeping the original wherever a line adds facts."""
         original_text = json.dumps(tailored, ensure_ascii=False).lower()
-        original_numbers = set(cls._NUMBER_PATTERN.findall(original_text))
-        original_skills = {s.lower() for s in skill_extractor.extract_skills(original_text)}
         rejected = 0
+        rejected_terms: set = set()
 
         def accept(new: Any, old: str) -> str:
             nonlocal rejected
             candidate = cls._clean_text(new)
             if not candidate:
                 return old
-            lowered = candidate.lower()
-            new_numbers = set(cls._NUMBER_PATTERN.findall(lowered)) - original_numbers
-            new_skills = {s.lower() for s in skill_extractor.extract_skills(lowered)} - original_skills
-            if new_numbers or new_skills:
+            problems = cls.unsupported_claims(candidate, original_text, skill_extractor)
+            if problems:
                 rejected += 1
+                rejected_terms.update(problems)
                 return old
             return candidate
 
@@ -377,91 +384,7 @@ class ResumeGenerationService:
             new = education_by_index.get(i)
             if isinstance(entry, dict) and not entry.get("description") and new:
                 entry["description"] = accept(new.get("description"), "")
-        return {"resume": result, "rejected_lines": rejected}
-
-    def _tailor_with_groq(self, resume: Dict[str, Any], job: Dict[str, Any], source_text: str) -> Dict[str, Any]:
-        api_key = os.getenv("groq_api_key") or os.getenv("GROQ_API_KEY")
-        if not api_key:
-            raise ResumeGenerationError("GROQ_API_KEY not set")
-
-        prompt = {
-            "resume": {
-                "candidate_name": resume.get("candidate_name"),
-                "email": resume.get("email"),
-                "phone": resume.get("phone"),
-                "linkedin": resume.get("linkedin"),
-                "github": resume.get("github"),
-                "skills": resume.get("skills", []),
-                "summary": resume.get("summary", ""),
-                "experience": resume.get("experience") or [],
-                "education": resume.get("education") or [],
-                "projects": resume.get("projects") or [],
-                "internships": resume.get("internships") or [],
-                "publications": resume.get("publications") or [],
-                "certifications": resume.get("certifications") or [],
-                "achievements": resume.get("achievements") or [],
-                "full_resume_text": source_text[:12000],
-            },
-            "job": {
-                "title": job.get("title"),
-                "company": job.get("company"),
-                "location": job.get("location"),
-                "description": job.get("description", "")[:4000],
-                "matched_skills": job.get("matched_skills", []),
-                "missing_skills": job.get("missing_skills", []),
-            },
-        }
-        system = (
-            "You tailor UK-style resumes with STRICT FACTUAL TRUTH AND ZERO HALLUCINATION. "
-            "Use ONLY the genuine facts, real project names, real company names, real dates, real degrees, and verified skills from the candidate's resume. "
-            "Never invent employers, dates, degrees, achievements, metrics, skills, links, or qualifications not present in the original resume. "
-            "Preserve the candidate's real personal information, contact links (LinkedIn, GitHub, portfolio), education, and projects exactly as stated. "
-            "The structured fields (summary, skills, experience, internships, education, projects, publications, achievements, certifications) are the candidate's latest approved edits; "
-            "where they differ from full_resume_text, the structured fields take precedence. "
-            "STRICT 1-PAGE A4 REQUIREMENT: The tailored resume MUST fit on exactly one single A4 page with balanced vertical proportion. "
-            "Return JSON only with keys: personal_info, professional_summary, education, experience, internships, projects, publications, achievements, certifications, skills. "
-            "Limit professional_summary to 2-3 concise, high-impact sentences. "
-            "Include only the top 2-3 most relevant work experiences with at most 2-3 bullet points each. "
-            "Include only the top 2-3 most relevant projects with at most 2-3 bullet points each. Preserve publication and achievement entries as separate sections; never move them into projects. "
-            "Include genuine degrees and top 12-16 relevant skills. "
-            "education, experience, projects, and certifications must be arrays of objects. "
-            "Each experience object must have: title, organization (or company), dates, location, description, and bullets (a JSON array of concise bullet strings). "
-            "Each project object must have: title, organization, dates, description, and bullets (a JSON array of strings). "
-            "Each internship and publication object must have: title, organization, dates, description, and bullets (a JSON array of strings). "
-            "Each achievement object must have: title, dates, and description. "
-            "Each education object must have: degree, institution, dates, location, description, bullets. "
-            "Each certification object must have: name, issuer, dates. "
-            "skills must be a JSON array of strings. "
-            "Never return bullets as Python list representations like \"['...']\". Always use true JSON arrays."
-        )
-        try:
-            response = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
-                    "model": os.getenv("GROQ_MODEL") or DEFAULT_GROQ_MODEL,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": json.dumps(prompt, ensure_ascii=True)},
-                    ],
-                    "temperature": 0.1,
-                    "max_tokens": 4096,
-                    "response_format": {"type": "json_object"},
-                },
-                timeout=(5, 30),
-            )
-        except requests.RequestException as error:
-            raise ResumeGenerationError("Groq resume generation is temporarily unavailable.") from error
-
-        if response.status_code != 200:
-            logger.warning("Groq returned HTTP %s: %s", response.status_code, response.text[:500])
-            raise ResumeGenerationError("Resume generation failed.")
-        try:
-            content = response.json()["choices"][0]["message"]["content"]
-            return json.loads(content)
-        except (KeyError, IndexError, TypeError, ValueError) as error:
-            raise ResumeGenerationError("Groq returned an invalid resume structure.") from error
-
+        return {"resume": result, "rejected_lines": rejected, "rejected_terms": sorted(rejected_terms)}
 
     @classmethod
     def _normalize_bullets(cls, raw: Any) -> List[str]:
@@ -732,36 +655,6 @@ class ResumeGenerationService:
 
         return data
 
-    @classmethod
-    def _ensure_education_descriptions(cls, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Fill missing education descriptions with degree-relevant factual context."""
-        result = json.loads(json.dumps(data))
-        for item in result.get("education") or []:
-            if not isinstance(item, dict) or cls._clean_text(item.get("description")):
-                continue
-            degree = cls._clean_text(item.get("degree") or item.get("title"))
-            institution = cls._clean_text(item.get("institution") or item.get("organization"))
-            degree_lower = degree.casefold()
-            if any(term in degree_lower for term in ("information technology", "it ", "it-", "software")):
-                focus = "software development, databases, networking, systems analysis, and information technology applications"
-            elif any(term in degree_lower for term in ("computer science", "computing", "informatics")):
-                focus = "algorithms, programming, data structures, databases, software engineering, and computing systems"
-            elif any(term in degree_lower for term in ("data science", "analytics", "artificial intelligence", "machine learning")):
-                focus = "data analysis, statistical methods, programming, machine learning, and practical data-driven problem solving"
-            elif any(term in degree_lower for term in ("business", "management", "commerce", "mba")):
-                focus = "business principles, analytical decision-making, organisational practice, and commercial problem solving"
-            elif any(term in degree_lower for term in ("engineering", "technology")):
-                focus = "engineering principles, technical analysis, design methods, and practical problem solving"
-            else:
-                focus = "the core theory, practical application, analytical thinking, and subject-specific problem solving of the discipline"
-            label = degree or "the qualification"
-            description = f"Studied {focus} through the {label}"
-            if institution:
-                description += f" at {institution}"
-            description += "."
-            item["description"] = description
-        return result
-
     def _export_docx(self, structured: Dict[str, Any], docx_path: Path) -> Path:
         """Exports ATS-friendly clean single-column DOCX format."""
         structured = {
@@ -981,6 +874,11 @@ class ResumeGenerationService:
         }
         return "".join(replacements.get(char, char) for char in str(value or ""))
 
+    @staticmethod
+    def _texurl(value: Any) -> str:
+        """A value used inside \\href{...}: anything that could close the argument or start a command is dropped."""
+        return re.sub(r"[^A-Za-z0-9@.+_/:?=&-]", "", str(value or ""))
+
     def _render_latex(self, data: Dict[str, Any]) -> str:
         template = self.environment.get_template("uk_standard_resume.tex.j2")
         return template.render(**data)
@@ -996,11 +894,14 @@ class ResumeGenerationService:
                 compiler,
                 "-interaction=nonstopmode",
                 "-halt-on-error",
+                "-no-shell-escape",
                 "-output-directory",
                 str(build_path),
                 str(tex_path),
             ]
-            result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+            # openin_any=p stops LaTeX reading files outside the working directory, even if escaping were bypassed.
+            result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False,
+                                    env={**os.environ, "openin_any": "p", "openout_any": "p"}, cwd=build_dir)
             compiled = build_path / f"{tex_path.stem}.pdf"
             if result.returncode != 0 or not compiled.exists():
                 logger.error("LaTeX compilation failed: %s", result.stdout[-2000:])

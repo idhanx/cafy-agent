@@ -20,12 +20,12 @@
 \begin{center}
   ((*- if personal_info.name *)){\LARGE\bfseries (( personal_info.name | texescape ))}\\[10pt]((*- endif *))
   ((*- if target_role *))(( target_role | texescape ))((*- endif *))\\[5pt]
-  ((*- if personal_info.email *))\href{mailto:(( personal_info.email ))}{(( personal_info.email | texescape ))}((*- endif *))
-  ((*- if personal_info.phone *)) \textbar{} \href{tel:(( personal_info.phone ))}{(( personal_info.phone | texescape ))}((*- endif *))
+  ((*- if personal_info.email *))\href{mailto:(( personal_info.email | texurl ))}{(( personal_info.email | texescape ))}((*- endif *))
+  ((*- if personal_info.phone *)) \textbar{} \href{tel:(( personal_info.phone | texurl ))}{(( personal_info.phone | texescape ))}((*- endif *))
   ((*- if personal_info.location *)) \textbar{} (( personal_info.location | texescape ))((*- endif *))\\
-  ((*- if personal_info.linkedin *))\href{https://linkedin.com/in/(( personal_info.linkedin ))}{linkedin.com/in/(( personal_info.linkedin | texescape ))}((*- endif *))
-  ((*- if personal_info.github *)) ((*- if personal_info.linkedin *))\textbar{} ((*- endif *))\href{https://github.com/(( personal_info.github ))}{github.com/(( personal_info.github | texescape ))}((*- endif *))
-  ((*- if personal_info.portfolio *)) \textbar{} \href{https://(( personal_info.portfolio ))}{(( personal_info.portfolio | texescape ))}((*- endif *))
+  ((*- if personal_info.linkedin *))\href{https://linkedin.com/in/(( personal_info.linkedin | texurl ))}{linkedin.com/in/(( personal_info.linkedin | texescape ))}((*- endif *))
+  ((*- if personal_info.github *)) ((*- if personal_info.linkedin *))\textbar{} ((*- endif *))\href{https://github.com/(( personal_info.github | texurl ))}{github.com/(( personal_info.github | texescape ))}((*- endif *))
+  ((*- if personal_info.portfolio *)) \textbar{} \href{https://(( personal_info.portfolio | texurl ))}{(( personal_info.portfolio | texescape ))}((*- endif *))
 \end{center}
 
 \section*{About Me}
