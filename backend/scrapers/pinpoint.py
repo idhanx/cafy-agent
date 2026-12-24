@@ -18,12 +18,14 @@ class PinpointScraper(BaseScraper):
         resp = self.get(url)
         if not resp:
             logger.info(f"[Pinpoint] No response received for company '{token}'")
+            self.mark_incomplete()
             return []
 
         try:
             data = resp.json()
         except Exception as e:
             logger.error(f"[Pinpoint] JSON parse error for {token}: {e}")
+            self.mark_incomplete()
             return []
 
         data_list = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])

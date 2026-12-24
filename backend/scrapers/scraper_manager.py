@@ -1,4 +1,6 @@
 import os
+import re
+import threading
 import yaml
 import time
 import logging
@@ -20,6 +22,37 @@ from .job_normalizer import JobNormalizer
 logger = logging.getLogger("cafy.scrapers.manager")
 SOURCES_PATH = os.path.join(os.path.dirname(__file__), "sources.yaml")
 
+# Values that end up in a request URL. Hosts are limited to the ATS vendors' own domains so that adding a
+# company can never point the server at an internal or attacker-chosen address.
+_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
+_ALLOWED_HOSTS = {
+    "workday": re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)?\.(?:myworkdayjobs|myworkdaysite)\.com"),
+    "oracle_cloud": re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.oraclecloud\.com"),
+}
+
+
+def validate_company_source(platform: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a clean source entry for ``platform`` or raise ``ValueError``."""
+    token, name = str(data.get("token") or "").strip(), str(data.get("name") or "").strip()
+    host, site = str(data.get("host") or "").strip().lower(), str(data.get("site") or "").strip()
+    if not _SLUG.fullmatch(token):
+        raise ValueError("The board token may only contain letters, numbers, hyphens and underscores.")
+    if not name or len(name) > 200:
+        raise ValueError("Enter a company name (200 characters or fewer).")
+    if site and not _SLUG.fullmatch(site):
+        raise ValueError("The site may only contain letters, numbers, hyphens and underscores.")
+    allowed = _ALLOWED_HOSTS.get(platform)
+    if not allowed:
+        return {"token": token, "name": name}
+    if host and not allowed.fullmatch(host):
+        raise ValueError("That host is not an address of this job platform.")
+    if platform == "oracle_cloud":
+        if not host:
+            raise ValueError("Oracle Cloud needs a host.")
+        return {"token": token, "name": name, "host": host, **({"site_id": site} if site else {})}
+    return {"tenant": token, "name": name, **({"host": host} if host else {}), **({"site": site} if site else {})}
+
+
 class ScraperManager:
     """
     Coordinates and monitors dynamic scraping across configured ATS platforms.
@@ -39,6 +72,7 @@ class ScraperManager:
             "pinpoint": PinpointScraper(),
             "smartrecruiters": SmartRecruitersScraper(),
         }
+        self._locks = {key: threading.Lock() for key in self.scrapers}
         self.platforms_config = self._load_sources()
         self.health_status: Dict[str, Any] = {}
         self._init_health_status()
@@ -84,9 +118,9 @@ class ScraperManager:
             })
         return platforms_info
 
-    def scrape_platform(self, platform_name: str) -> Dict[str, Any]:
+    def scrape_platform(self, platform_name: str, companies: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """
-        Scrapes a single platform independently.
+        Scrapes a single platform independently (all its configured companies unless ``companies`` is given).
         Never throws; records timing, success, or errors in health status.
         """
         p_key = platform_name.lower().replace("-", "_").replace(" ", "_")
@@ -100,7 +134,10 @@ class ScraperManager:
             return {"platform": platform_name, "jobs": [], "status": "error", "error": f"Unknown platform {platform_name}"}
 
         cfg = self.platforms_config.get(p_key, {})
-        companies = cfg.get("companies", [])
+        partial_request = companies is not None
+        companies = companies if partial_request else cfg.get("companies", [])
+        names = {str(c.get("name") or c.get("token") or c.get("tenant") or "unknown") for c in companies}
+        failed: List[str] = []
 
         start_time = time.time()
         jobs: List[Dict[str, Any]] = []
@@ -110,7 +147,10 @@ class ScraperManager:
         logger.info(f"[ScraperManager] Starting scrape for '{p_key}' with {len(companies)} companies")
 
         try:
-            scraped_jobs = scraper.scrape_all(companies)
+            with self._locks[p_key]:  # one run at a time: scrapers keep per-run state
+                scraped_jobs = scraper.scrape_all(companies)
+                reported = getattr(scraper, "failed_companies", None)
+                failed = list(reported) if isinstance(reported, list) else sorted(names)
             # Only UK jobs are kept; multi-site roles keep just their UK sites as the location.
             jobs = [
                 {**job, "location": JobNormalizer.uk_only_location(job.get("location", ""))}
@@ -122,9 +162,13 @@ class ScraperManager:
                 logger.info(
                     f"[ScraperManager] Excluded {excluded_count} non-UK jobs from '{p_key}'"
                 )
-            if not jobs and companies:
+            if failed:
+                status = "failed" if len(failed) >= len(companies) else "partial"
+                error_msg = f"{len(failed)} of {len(companies)} boards not fully read: {', '.join(failed[:5])}"
+            elif not jobs and companies:
                 status = "empty"
         except Exception as e:
+            failed = sorted(names)
             logger.error(f"[ScraperManager] Error scraping {p_key}: {e}")
             status = "failed"
             error_msg = str(e)
@@ -150,6 +194,8 @@ class ScraperManager:
             "duration_seconds": duration,
             "status": status,
             "error": error_msg,
+            # Boards read in full: a stored job of theirs that is missing from ``jobs`` has been closed.
+            "complete_companies": [] if partial_request else sorted(names - set(failed)),
             "timestamp": now_iso
         }
 
@@ -201,6 +247,7 @@ class ScraperManager:
         p_key = platform.lower().replace("-", "_")
         if p_key not in self.scrapers:
             return False
+        company_data = validate_company_source(p_key, company_data)
 
         self.platforms_config.setdefault(p_key, {}).setdefault("companies", []).append(company_data)
         try:

@@ -9,6 +9,14 @@ from .database import JobDatabase
 
 logger = logging.getLogger("cafy.scheduler")
 
+def store_platform_result(database: JobDatabase, platform: str, result: dict) -> dict:
+    """Save one platform's scrape and close the jobs that disappeared from its fully read boards."""
+    jobs = result.get("jobs", [])
+    stats = database.save_or_update_jobs(jobs)
+    expired = database.expire_missing_jobs(platform, result.get("complete_companies") or [], [j.get("id") for j in jobs])
+    return {**stats, "expired": expired}
+
+
 class ScrapingScheduler:
     """
     Background worker that runs periodic scraping runs across configured ATS platforms,
@@ -53,11 +61,11 @@ class ScrapingScheduler:
         scrape_result = self.scraper_manager.scrape_all()
         jobs = scrape_result.get("jobs", [])
 
-        # Persist to database
-        db_stats = self.database.save_or_update_jobs(jobs)
-
-        # Record telemetry for each platform in scraper_runs
+        totals = {"new": 0, "updated": 0, "expired": 0}
         for p_key, p_res in scrape_result.get("platforms", {}).items():
+            db_stats = store_platform_result(self.database, p_key, p_res)
+            for key in totals:
+                totals[key] += db_stats[key]
             self.database.record_scraper_run(
                 platform=p_key,
                 started_at=started_at,
@@ -70,12 +78,16 @@ class ScrapingScheduler:
                 error_msg=p_res.get("error")
             )
 
+        if jobs:  # not when the whole run failed, e.g. the server was offline
+            totals["expired"] += self.database.expire_stale_jobs()
+
         total_duration = round(time.time() - start_time, 2)
-        logger.info(f"[Scheduler] Scrape run complete: {db_stats['new']} new, {db_stats['updated']} updated in {total_duration}s")
+        logger.info(f"[Scheduler] Scrape run complete: {totals['new']} new, {totals['updated']} updated, {totals['expired']} closed in {total_duration}s")
         return {
             "total_found": len(jobs),
-            "new_jobs": db_stats["new"],
-            "updated_jobs": db_stats["updated"],
+            "new_jobs": totals["new"],
+            "updated_jobs": totals["updated"],
+            "expired_jobs": totals["expired"],
             "duration_seconds": total_duration,
             "timestamp": started_at
         }

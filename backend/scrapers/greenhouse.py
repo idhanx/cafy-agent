@@ -20,12 +20,14 @@ class GreenhouseScraper(BaseScraper):
         resp = self.get(url, params=params)
         if not resp:
             logger.info(f"[Greenhouse] No response received for board '{token}'")
+            self.mark_incomplete()
             return []
 
         try:
             data = resp.json()
         except Exception as e:
             logger.error(f"[Greenhouse] Failed to parse JSON for {token}: {e}")
+            self.mark_incomplete()
             return []
 
         raw_jobs = data.get("jobs", [])

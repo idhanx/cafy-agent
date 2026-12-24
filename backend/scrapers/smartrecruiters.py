@@ -28,16 +28,20 @@ class SmartRecruitersScraper(BaseScraper):
                 params={"limit": PAGE_SIZE, "offset": page * PAGE_SIZE, "country": "gb"},
             )
             if not resp:
+                self.mark_incomplete()
                 break
             try:
                 data = resp.json()
             except Exception as e:
                 logger.error(f"[SmartRecruiters] Failed to parse JSON for {token}: {e}")
+                self.mark_incomplete()
                 break
             content = data.get("content") or []
             postings.extend(content)
             if len(content) < PAGE_SIZE or len(postings) >= int(data.get("totalFound") or 0):
                 break
+        else:
+            self.mark_incomplete()  # page limit reached
         return postings
 
     def _description(self, token: str, posting_id: str) -> str:

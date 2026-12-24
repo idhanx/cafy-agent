@@ -26,6 +26,7 @@ class LeverScraper(BaseScraper):
         for page in range(MAX_PAGES):
             resp = self.get(url, params={"mode": "json", "limit": PAGE_SIZE, "skip": page * PAGE_SIZE})
             if not resp:
+                self.mark_incomplete()
                 if page == 0:
                     logger.info(f"[Lever] No response received for company '{token}'")
                 break
@@ -33,12 +34,16 @@ class LeverScraper(BaseScraper):
                 batch = resp.json()
             except Exception as e:
                 logger.error(f"[Lever] Failed to parse JSON for {token}: {e}")
+                self.mark_incomplete()
                 break
             if not isinstance(batch, list):
+                self.mark_incomplete()
                 break
             data.extend(batch)
             if len(batch) < PAGE_SIZE:
                 break
+        else:
+            self.mark_incomplete()  # page limit reached: more postings may exist
 
         logger.info(f"[Lever] Fetched {len(data)} raw jobs for {name} ({token})")
 

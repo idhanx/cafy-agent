@@ -18,15 +18,18 @@ class BreezyHRScraper(BaseScraper):
         resp = self.get(url)
         if not resp:
             logger.info(f"[BreezyHR] No response received for company '{token}'")
+            self.mark_incomplete()
             return []
 
         try:
             data = resp.json()
         except Exception as e:
             logger.error(f"[BreezyHR] JSON parse error for {token}: {e}")
+            self.mark_incomplete()
             return []
 
         if not isinstance(data, list):
+            self.mark_incomplete()
             return []
 
         logger.info(f"[BreezyHR] Fetched {len(data)} raw jobs for {name} ({token})")

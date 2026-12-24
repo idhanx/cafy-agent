@@ -5,8 +5,8 @@ import os
 import shutil
 from pathlib import Path
 import logging
-from typing import List, Dict, Any, Optional, Tuple
-from datetime import datetime, timezone
+from typing import Iterable, List, Dict, Any, Optional, Tuple
+from datetime import datetime, timezone, timedelta
 
 from . import dbcore
 from .context import current_candidate
@@ -52,6 +52,9 @@ CREATE TABLE IF NOT EXISTS user_resume_files (
 DB_PATH = os.path.join(os.path.dirname(__file__), "cafy_jobs.db")
 
 _LEGACY_WORKDAY_URL = re.compile(r"^(https://([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com/[A-Za-z]{2}-[A-Za-z]{2})/\2/", re.I)
+
+
+STALE_JOB_DAYS = 14
 
 
 def repair_workday_url(url: Optional[str]) -> Optional[str]:
@@ -357,6 +360,32 @@ class JobDatabase:
 
         logger.info(f"[JobDatabase] Processed {len(jobs)} jobs: {new_count} new, {updated_count} updated.")
         return {"new": new_count, "updated": updated_count, "total": len(jobs)}
+
+    def expire_missing_jobs(self, platform: str, complete_companies: List[str], seen_ids: Iterable[str]) -> int:
+        """Close active jobs that are gone from boards which were just read in full. Returns how many."""
+        seen, companies = set(seen_ids), set(complete_companies)
+        if not companies:
+            return 0
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT id, company FROM jobs WHERE platform = ? AND status = 'active'", (platform,)).fetchall()
+            gone = [(r["id"],) for r in rows if r["company"] in companies and r["id"] not in seen]
+            if gone:
+                conn.cursor().executemany("UPDATE jobs SET status = 'inactive' WHERE id = ?", gone)
+            conn.commit()
+        return len(gone)
+
+    def expire_stale_jobs(self, max_age_days: int = STALE_JOB_DAYS) -> int:
+        """Close active jobs not confirmed for ``max_age_days`` (board removed, renamed or failing for weeks)."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).isoformat()
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT id FROM jobs WHERE status = 'active' AND last_checked < ?", (cutoff,)).fetchall()
+            if rows:
+                conn.cursor().executemany(
+                    "UPDATE jobs SET status = 'inactive' WHERE id = ?", [(r["id"],) for r in rows])
+            conn.commit()
+        return len(rows)
 
     def get_jobs(
         self,

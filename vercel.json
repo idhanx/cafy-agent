@@ -15,7 +15,8 @@
   ],
   "functions": {
     "api/index.py": {
-      "includeFiles": "backend/**"
+      "includeFiles": "backend/**",
+      "maxDuration": 300
     }
   },
   "rewrites": [

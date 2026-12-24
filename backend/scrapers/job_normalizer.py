@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
 import re
 from bs4 import BeautifulSoup
 from typing import Dict, Any, Optional, List
@@ -77,6 +79,20 @@ def normalize_employment_type(value: Optional[str]) -> str:
     return ""
 
 
+# Set during a full scrape: non-UK postings (most of a global board) are dropped before the slow
+# HTML clean-up and skill extraction, because they would never be stored.
+_uk_only: ContextVar[bool] = ContextVar("cafy_uk_only", default=False)
+
+
+@contextmanager
+def uk_jobs_only():
+    token = _uk_only.set(True)
+    try:
+        yield
+    finally:
+        _uk_only.reset(token)
+
+
 class JobNormalizer:
     """
     Validates, sanitizes, and standardizes job records collected from any ATS platform.
@@ -151,6 +167,9 @@ class JobNormalizer:
             return None
         parsed_url = urlparse(url)
         if parsed_url.scheme not in ["http", "https"] or not parsed_url.netloc:
+            return None
+
+        if _uk_only.get() and not JobNormalizer.is_uk_location(raw.get("location") or ""):
             return None
 
         # 5. Clean description from HTML / rich text

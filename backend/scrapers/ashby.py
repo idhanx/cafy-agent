@@ -31,12 +31,14 @@ class AshbyScraper(BaseScraper):
         resp = self.get(url)
         if not resp:
             logger.info(f"[Ashby] No response received for board '{token}'")
+            self.mark_incomplete()
             return []
 
         try:
             data = resp.json()
         except Exception as e:
             logger.error(f"[Ashby] Failed to parse JSON for {token}: {e}")
+            self.mark_incomplete()
             return []
 
         raw_jobs = data.get("jobs", [])

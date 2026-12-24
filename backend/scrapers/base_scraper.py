@@ -5,6 +5,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from .job_normalizer import uk_jobs_only
+
 logger = logging.getLogger("cafy.scrapers.base")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -20,6 +22,8 @@ class BaseScraper:
     def __init__(self, timeout: int = 15, max_retries: int = 3, backoff_factor: float = 0.5, delay_between_requests: float = 0.2):
         self.timeout = timeout
         self.delay_between_requests = delay_between_requests
+        self._incomplete = False
+        self.failed_companies: List[str] = []  # boards the last scrape_all could not read completely
         self.session = requests.Session()
 
         # Exponential backoff retry strategy for transient errors (429, 500, 502, 503, 504)
@@ -71,6 +75,10 @@ class BaseScraper:
             logger.warning(f"[{self.platform_name}] Network error posting to {url}: {e}")
         return None
 
+    def mark_incomplete(self) -> None:
+        """Call when a board's listing was not read in full, so its unseen jobs are not treated as closed."""
+        self._incomplete = True
+
     def scrape_company(self, company_config: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Scrape jobs for a single company board. Must be implemented by subclasses."""
         raise NotImplementedError
@@ -78,10 +86,16 @@ class BaseScraper:
     def scrape_all(self, companies: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Scrape jobs across all configured companies for this platform."""
         all_jobs = []
+        self.failed_companies = []
         for comp in companies:
+            self._incomplete = False
             try:
-                jobs = self.scrape_company(comp)
+                with uk_jobs_only():
+                    jobs = self.scrape_company(comp)
                 all_jobs.extend(jobs)
             except Exception as e:
                 logger.error(f"[{self.platform_name}] Unexpected error scraping {comp.get('name', 'unknown')}: {e}")
+                self._incomplete = True
+            if self._incomplete:
+                self.failed_companies.append(str(comp.get("name") or comp.get("token") or comp.get("tenant") or "unknown"))
         return all_jobs

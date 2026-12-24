@@ -16,7 +16,7 @@ except ImportError:
 import logging
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Literal
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks, Request
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from datetime import datetime, timezone
@@ -28,12 +28,12 @@ from dotenv import load_dotenv
 from .scrapers.scraper_manager import ScraperManager
 from .scrapers.job_normalizer import JobNormalizer
 from .database import JobDatabase
-from .auth import AuthMiddleware, require_cron_secret, validate_production_config
+from .auth import AuthMiddleware, require_admin, require_cron_secret, validate_production_config
 from .auth_api import build_router as build_auth_router
 from .auth_service import AuthService
 from .context import current_candidate
 from .user_store import MAX_RESUME_BYTES, UserSession, UserStore
-from .scheduler import ScrapingScheduler
+from .scheduler import ScrapingScheduler, store_platform_result
 from .resume_service import ResumeService
 from .recommendation_service import RecommendationService
 from .sponsor_service import VisaSponsorRegistry
@@ -50,7 +50,7 @@ from .nango_api import build_router as build_nango_router
 from .nango_service import NangoService
 from .job_applications.service import JobApplicationService
 from .job_applications.api import build_router as build_job_applications_router
-from .job_applications.answers import groq_answer
+from .job_applications.answers import draft_answer
 from .job_intelligence.service import JobIntelligenceService
 from .job_intelligence.research import HiringResearcher
 from .job_intelligence.api import build_router as build_job_intelligence_router
@@ -226,7 +226,7 @@ job_application_svc = JobApplicationService(
     profile_provider=lambda: ACTIVE_SESSION.get("resume"),
     resume_file_provider=_stored_resume_file,
     job_lookup=db.get_job,
-    answer_generator=groq_answer,
+    answer_generator=draft_answer,
     on_submitted=_hand_off_to_email_agent,
 )
 app.include_router(build_job_applications_router(job_application_svc))
@@ -322,7 +322,7 @@ def _scrape_and_store(platform: str) -> Dict[str, Any]:
         return {"platform": "all"}
     res = scraper_mgr.scrape_platform(platform)
     jobs = res.get("jobs", [])
-    stats = db.save_or_update_jobs(jobs)
+    stats = store_platform_result(db, res.get("platform") or platform, res)
     db.record_scraper_run(
         platform=platform,
         started_at=res.get("timestamp"),
@@ -337,15 +337,16 @@ def _scrape_and_store(platform: str) -> Dict[str, Any]:
     return {"platform": platform, "status": res.get("status"), "found": len(jobs), **stats}
 
 
+@app.get("/api/cron")
 @app.get("/api/cron/scrape")
-def cron_scrape(request: Request, platform: str):
-    """Scheduled scrape for serverless hosting, where the in-process scheduler cannot run (one platform per call)."""
+def cron_scrape(request: Request, platform: str = "all"):
+    """Scheduled scrape for serverless hosting, where the in-process scheduler cannot run."""
     require_cron_secret(request)
     return _scrape_and_store(platform)
 
 
-@app.post("/api/scrape")
-@app.post("/api/scrapers/run")
+@app.post("/api/scrape", dependencies=[Depends(require_admin)])
+@app.post("/api/scrapers/run", dependencies=[Depends(require_admin)])
 def trigger_scrape(background_tasks: BackgroundTasks, platform: Optional[str] = "all"):
     """Trigger an asynchronous scraping run across one or all configured ATS platforms."""
     background_tasks.add_task(_scrape_and_store, platform or "all")
@@ -477,7 +478,7 @@ async def upload_resume(file: UploadFile = File(...)):
         raise
     except Exception as e:
         logger.error(f"[API] Resume parsing error: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to process résumé: {str(e)}")
+        raise HTTPException(status_code=500, detail="Could not process this résumé file.")
 
 @app.get("/api/resume/current")
 def get_current_resume():
@@ -838,8 +839,8 @@ def recommend_filtered(platform: str = "all", min_score: int = 0):
         "matched_jobs": recs
     }
 
-@app.post("/api/companies/add")
-@app.post("/api/companies")
+@app.post("/api/companies/add", dependencies=[Depends(require_admin)])
+@app.post("/api/companies", dependencies=[Depends(require_admin)])
 def add_company(
     platform: str = Form(...),
     token: str = Form(...),
@@ -853,12 +854,16 @@ def add_company(
     if site:
         comp_data["site"] = site
 
-    success = scraper_mgr.add_company_source(platform, comp_data)
+    try:
+        success = scraper_mgr.add_company_source(platform, comp_data)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     if not success:
         raise HTTPException(status_code=400, detail=f"Failed to add company to {platform}")
 
     # Immediately scrape this single company
-    p_res = scraper_mgr.scrape_platform(platform)
+    added = scraper_mgr.platforms_config[platform.lower().replace("-", "_")]["companies"][-1]
+    p_res = scraper_mgr.scrape_platform(platform, companies=[added])
     jobs = p_res.get("jobs", [])
     stats = db.save_or_update_jobs(jobs)
 

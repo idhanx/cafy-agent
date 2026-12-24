@@ -20,11 +20,13 @@ class WorkableScraper(BaseScraper):
 
         resp = self.post(url, json=payload, headers=headers)
         raw_items = []
+        complete = False
 
         if resp:
             try:
                 data = resp.json()
                 raw_items = data.get("results", [])
+                complete = not data.get("nextPage")
             except Exception as e:
                 logger.error(f"[Workable] JSON parse error for {token}: {e}")
 
@@ -36,9 +38,12 @@ class WorkableScraper(BaseScraper):
                 try:
                     wdata = widget_resp.json()
                     raw_items = wdata.get("jobs", [])
+                    complete = True
                 except Exception:
                     pass
 
+        if not complete:
+            self.mark_incomplete()
         logger.info(f"[Workable] Fetched {len(raw_items)} raw jobs for {name} ({token})")
 
         normalized_jobs = []

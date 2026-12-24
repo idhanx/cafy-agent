@@ -92,12 +92,14 @@ class WorkdayScraper(BaseScraper):
 
             resp = self.post(url, json=payload, headers=headers)
             if not resp:
+                self.mark_incomplete()
                 break
 
             try:
                 data = resp.json()
             except Exception as e:
                 logger.error(f"[Workday] Failed to parse JSON for {tenant}: {e}")
+                self.mark_incomplete()
                 break
 
             job_postings = data.get("jobPostings", [])
@@ -111,6 +113,8 @@ class WorkdayScraper(BaseScraper):
             offset += limit
             if offset >= min(total_available, max_total):
                 break
+        if (total_available or 0) > max_total:
+            self.mark_incomplete()
 
         # Fetch details only where they can matter: everything when the UK facet is applied, otherwise
         # postings whose listing text is UK or an opaque "N Locations" summary.
@@ -124,6 +128,9 @@ class WorkdayScraper(BaseScraper):
                 (p["externalPath"] for p in targets),
                 pool.map(lambda p: self._detail(base, p["externalPath"]), targets),
             ))
+
+        if any(info is None for info in details.values()):
+            self.mark_incomplete()  # without its detail a "3 Locations" posting cannot be recognised as UK
 
         normalized_jobs = []
         for item in postings:

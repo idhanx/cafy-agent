@@ -35,6 +35,7 @@ class OracleCloudScraper(BaseScraper):
             }
             resp = self.get(url, params=params)
             if not resp:
+                self.mark_incomplete()
                 if offset == 0:
                     logger.info(f"[OracleCloud] No response received from host '{host}'")
                     return []
@@ -47,6 +48,7 @@ class OracleCloudScraper(BaseScraper):
                 data = resp.json()
             except Exception as e:
                 logger.error(f"[OracleCloud] JSON parse error for {host}: {e}")
+                self.mark_incomplete()
                 if offset == 0:
                     return []
                 break
@@ -65,6 +67,8 @@ class OracleCloudScraper(BaseScraper):
 
             items.extend(page_items)
             if not page_items:
+                if offset < total_count:
+                    self.mark_incomplete()
                 break
             offset += len(page_items)
 

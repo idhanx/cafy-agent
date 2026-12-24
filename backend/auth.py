@@ -54,6 +54,19 @@ def require_cron_secret(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Invalid cron credentials.")
 
 
+def require_admin() -> None:
+    """Operator-only routes: a signed-in user whose id is listed in ``ADMIN_USER_IDS``.
+
+    Ids, not emails: sign-up does not verify email addresses, so an email could be claimed by someone else.
+    Closed when nothing is configured.
+    """
+    admins = {a.strip() for a in (os.getenv("ADMIN_USER_IDS") or "").split(",") if a.strip()}
+    user = context.current_candidate()
+    if user in admins and user not in (context.GUEST_CANDIDATE, context.DEV_CANDIDATE):
+        return
+    raise HTTPException(status_code=403, detail="Only an administrator can do this.")
+
+
 def validate_production_config() -> None:
     """Refuse to boot a production instance that would silently run insecurely or lose data."""
     if not is_production():

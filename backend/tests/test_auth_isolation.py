@@ -155,6 +155,8 @@ class AuthTests(unittest.TestCase):
 
     def test_tailored_resumes_and_downloads_are_private(self):
         rid = "a" * 32
+        for user in ("alice", "bob"):  # versions are hidden until a résumé is active
+            main.user_store.set_resume(user, {"candidate_name": user})
         saved = self.client.post("/api/resumes/save", headers=bearer("alice"), json={
             "job_id": "job-1", "resume_id": rid, "resume": {"professional_summary": "Alice's summary", "skills": ["Go"]}})
         self.assertEqual(saved.status_code, 200)
@@ -184,6 +186,22 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(q["redirect_uri"][0], "https://app.example.com/api/email-agent/oauth/gmail/callback")
         payload = q["state"][0].split(".")[0]
         self.assertEqual(json.loads(base64.urlsafe_b64decode(payload))["c"], "alice")
+
+    # ---- operator-only routes
+    def test_scrape_and_company_routes_are_admin_only(self):
+        company = {"platform": "workday", "token": "acme", "name": "Acme", "host": "127.0.0.1:9999"}
+        with mock.patch.object(main, "_scrape_and_store") as scrape, \
+             mock.patch.object(main.scraper_mgr, "scrape_platform") as scrape_one:
+            for path in ("/api/scrape", "/api/scrapers/run"):
+                self.assertEqual(self.client.post(path, headers=bearer("alice")).status_code, 403)
+            for path in ("/api/companies", "/api/companies/add"):
+                self.assertEqual(self.client.post(path, data=company, headers=bearer("alice")).status_code, 403)
+            with mock.patch.dict(os.environ, {"ENABLE_GUEST_MODE": "true", "ADMIN_USER_IDS": "guest, alice"}):
+                self.assertEqual(self.client.post("/api/scrape", headers={"X-Cafy-Guest": "true"}).status_code, 403)
+                scrape.assert_not_called()
+                self.assertEqual(self.client.post("/api/scrape", headers=bearer("alice")).status_code, 200)
+                self.assertEqual(self.client.post("/api/companies", data=company, headers=bearer("alice")).status_code, 422)
+            scrape_one.assert_not_called()
 
     # ---- cron
     def test_cron_poll_requires_secret(self):
