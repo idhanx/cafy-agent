@@ -50,7 +50,8 @@ Finalist, National Data Challenge
 
         self.assertEqual(parsed["summary"], "Product engineer with experience building data products.")
         self.assertEqual(parsed["skills"], ["FastAPI", "Python", "SQL"])
-        self.assertEqual(len(parsed["experience"]), 1)
+        # Internships count as experience and are also kept in their own section.
+        self.assertEqual([e["title"] for e in parsed["experience"]], ["Software Engineer", "Research Intern"])
         self.assertEqual(len(parsed["internships"]), 1)
         self.assertEqual(len(parsed["projects"]), 2)
         self.assertEqual(len(parsed["publications"]), 2)

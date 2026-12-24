@@ -51,15 +51,10 @@ class TestResumeVersions(unittest.TestCase):
         self.assertEqual(versions[0]["resume"]["skills"], ["Python", "Go"])
         self.assertEqual(versions[0]["job_title"], "SRE")  # kept when not supplied
 
-    def test_backfill_from_existing_tailored_resumes(self):
+    def test_legacy_resumes_are_not_loaded_as_versions(self):
+        """Old tailored resumes are deliberately not turned into versions when the database opens."""
         self.db.save_tailored_resume("job-x", "legacy-1", {"skills": ["Rust"]})
-        with self.db._get_connection() as conn:
-            conn.execute("DELETE FROM tailored_resume_versions")
-        reopened = JobDatabase(db_path=self.db_path)
-        versions = reopened.list_resume_versions()
-        self.assertEqual([v["resume_id"] for v in versions], ["legacy-1"])
-        # Re-initialising again must not duplicate
-        self.assertEqual(len(JobDatabase(db_path=self.db_path).list_resume_versions()), 1)
+        self.assertEqual(JobDatabase(db_path=self.db_path).list_resume_versions(), [])
 
 
 class TestExportZip(unittest.TestCase):
@@ -154,6 +149,7 @@ class TestUploadedResumeEndpoints(unittest.TestCase):
         self.assertEqual(self.client.get("/api/resume/uploaded/file").status_code, 404)
 
     def test_latest_upload_is_kept_and_downloadable(self):
+        self.main.user_store.set_resume("local", {"candidate_name": "Test User"})  # hidden without an active résumé
         self.main._store_uploaded_resume("old.docx", "application/octet-stream", b"old")
         self.main._store_uploaded_resume("My Resume.pdf", "application/pdf", b"%PDF-1.4 test")
         meta = self.client.get("/api/resume/uploaded").json()["uploaded"]
