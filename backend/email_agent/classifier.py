@@ -48,14 +48,14 @@ _JOB_TEXT = re.compile(
 
 # (category, pattern, weight) – first strong signal wins by priority order below.
 _RULES: List[Tuple[str, "re.Pattern[str]", float]] = [
-    ("offer_letter", re.compile(r"(pleased to offer|offer of employment|job offer|offer letter|we(?:'| a)re delighted to offer|extend (?:you )?an offer)", re.I), 0.9),
-    ("rejection", re.compile(r"(regret to inform|unfortunately,? (?:we|after)|not (?:be )?(?:moving|move) forward|decided to (?:move|proceed) (?:forward )?with other|will not be (?:progressing|proceeding)|unable to offer you|not selected|no longer (?:being )?considered|position has been filled)", re.I), 0.9),
-    ("interview_rescheduling", re.compile(r"(re-?schedul|change the (?:interview|time)|need to move (?:our|the) (?:interview|call)|alternative (?:time|slot)|new time for (?:your|the) interview|postpone)", re.I), 0.85),
-    ("assessment_invitation", re.compile(r"(online assessment|coding (?:test|challenge|assessment)|take-?home|hackerrank|codility|codesignal|complete (?:the|our|an?) (?:assessment|test)|technical assessment|assessment link)", re.I), 0.85),
-    ("interview_invitation", re.compile(r"(invite you to (?:an? )?(?:\w+ )?interview|interview invitation|schedule (?:an? |your )?(?:\w+ )?interview|like to (?:invite|arrange|schedule).{0,40}(?:interview|call|chat)|phone screen|your interview|interview (?:is )?(?:scheduled|confirmed)|confirm your availability|availab\w+ for (?:an? )?(?:\w+ )?interview)", re.I), 0.85),
+    ("offer_letter", re.compile(r"(pleased to offer|offer of employment|job offer|offer letter|we(?:'| a)re delighted to offer|extend (?:you )?an offer|like you to join (?:us|our|the team)\b(?! (?:for|on) )|(?:contract|terms) of employment (?:is |are )?attached|your (?:employment )?contract (?:is )?(?:attached|enclosed))", re.I), 0.9),
+    ("rejection", re.compile(r"(regret to inform|unfortunately[^.\n]{0,140}\b(?:unsuccessful|other (?:candidates|applicants)|filled|(?:not|won't|unable|cannot)\b[^.\n]{0,50}\b(?:progress\w*|proceed\w*|forward|further|offer(?:ed)? you|selected|successful))|not (?:be )?(?:moving|move) forward|decided to (?:move|proceed) (?:forward )?with other|will not be (?:progressing|proceeding)|unable to offer you|not selected|no longer (?:being )?considered|position has been filled|(?:pursue|chosen|selected|progress(?:ing)?) (?:with )?(?:other|another) (?:candidates?|applicants?)|(?:won't|will not|not) be (?:taking|moving|progressing|proceeding)[^.\n]{0,40}(?:application|further|forward)|not (?:been )?successful(?: on this occasion)?|(?:application|you) (?:was|were|has been|have been) unsuccessful|go(?:ne|ing)? in a different direction|(?:role|position|vacancy) has (?:now )?been filled)", re.I), 0.9),
+    ("interview_rescheduling", re.compile(r"(re-?schedul|change the (?:interview|time)|need to move (?:our|the) (?:interview|call)|alternative (?:time|slot)|new time for (?:your|the) interview|postpone|(?:could|can) we (?:do|make it|move (?:it|this|to))[^.\n]{0,40}\binstead\b)", re.I), 0.85),
+    ("assessment_invitation", re.compile(r"(online assessment|coding (?:test|challenge|assessment)|take-?home|hackerrank|codility|codesignal|complete (?:the|our|an?) (?:assessment|test)|technical assessment|assessment link|(?:short|practical|technical|written) (?:exercise|task)\b[^.\n]{0,60}(?:at home|complete|link|submit))", re.I), 0.85),
+    ("interview_invitation", re.compile(r"(invite you to (?:an? )?(?:\w+ )?interview|interview invitation|schedule (?:an? |your )?(?:\w+ )?interview|like to (?:invite|arrange|schedule).{0,40}(?:interview|call|chat)|phone screen|your interview|interview (?:is )?(?:scheduled|confirmed)|confirm your availability|availab\w+ for (?:an? )?(?:\w+ )?interview|(?:calendly|(?:pick|choose|book) a (?:time|slot))|(?:want|keen|love|like)s? to (?:meet|speak (?:with|to)|chat (?:with|to)) you|when are you (?:free|available))", re.I), 0.85),
     ("additional_information", re.compile(r"(please (?:provide|send|share|upload|submit)|could you (?:please )?(?:provide|send|share)|we(?:'| a)re missing|additional information|further information|right to work|references? (?:details|contact)|notice period|salary expectation)", re.I), 0.78),
-    ("application_under_review", re.compile(r"(under review|reviewing your (?:application|profile|cv)|currently (?:reviewing|being reviewed)|shortlist|review(?:ed)? your (?:application|profile)|in review)", re.I), 0.75),
-    ("application_received", re.compile(r"(thank(?:s| you) for (?:applying|your application|your interest)|we(?:'ve| have) received your application|application (?:has been )?received|successfully (?:submitted|applied)|application confirmation)", re.I), 0.8),
+    ("application_under_review", re.compile(r"(under review|reviewing your (?:application|profile|cv)|currently (?:reviewing|being reviewed)|shortlist|review(?:ed)? your (?:application|profile)|in review|with the hiring (?:manager|team) for (?:review|consideration))", re.I), 0.75),
+    ("application_received", re.compile(r"(thank(?:s| you) for (?:applying|your application|your interest)|we(?:'ve| have) received your application|application (?:has been )?received|successfully (?:submitted|applied)|application confirmation|(?:got|received) your (?:application|cv|resum\w+)|your (?:cv|resum\w+|application) has (?:landed|arrived|been received))", re.I), 0.8),
 ]
 
 _MONTHS = {m: i for i, m in enumerate(
@@ -135,8 +135,13 @@ def is_job_related(sender: str, subject: str, body: str,
     return score >= 0.5, round(score, 2)
 
 
+# "If you need to reschedule, let us know" is an offer of help, not a change of time.
+_CONDITIONAL_RE = re.compile(
+    r"\b(?:if|should) (?:you|this|the)\b[^.\n]{0,60}(?:re-?schedul|postpone|alternative (?:time|slot)|change the (?:interview|time))[^.\n]*", re.I)
+
+
 def classify(subject: str, body: str) -> Tuple[Optional[str], float]:
-    text = f"{subject}\n{body}"
+    text = _CONDITIONAL_RE.sub(" ", f"{subject}\n{body}".replace("\u2019", "'"))
     hits = [(cat, w) for cat, rule, w in _RULES if rule.search(text)]
     if not hits:
         return None, 0.0

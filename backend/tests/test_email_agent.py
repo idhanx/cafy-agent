@@ -292,5 +292,19 @@ class EmailAgentTests(unittest.TestCase):
 
 
 
+class TestClassifierWording(unittest.TestCase):
+    def test_everyday_wordings(self):
+        for expected, body in (
+            ("interview_invitation", "Your interview is confirmed for Tuesday. Unfortunately we cannot reimburse travel."),
+            ("interview_invitation", "Please confirm your availability for an interview. If you need to reschedule, let us know."),
+            ("rejection", "Thank you for applying. After careful consideration, we won\u2019t be taking your application further."),
+            ("rejection", "On this occasion you have not been successful."),
+            ("rejection", "Unfortunately, we will not be progressing your application."),
+            ("interview_rescheduling", "We need to reschedule your interview to Thursday."),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(clf.classify("Your application", body)[0], expected)
+
+
 if __name__ == "__main__":
     unittest.main()
