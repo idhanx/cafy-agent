@@ -1,6 +1,6 @@
 # Cafy Agent • UK Enterprise Career Intelligence & ATS Automation Platform
 
-An enterprise-grade ATS automation and career intelligence platform engineered specifically for the United Kingdom employment market. Built on a high-throughput **FastAPI** backend and an interactive **React + Vite** frontend, Cafy Agent unifies real-time UK job ingestion, structured resume parsing, zero-hallucination AI document tailoring, an evidence-grounded career chatbot, and an autonomous recruiter email agent.
+A job search platform for the UK market: a **FastAPI** backend and a **React + Vite** frontend that collect UK jobs from employers' ATS boards, parse resumes, tailor them with a check on added facts, answer career questions from stored evidence, and track recruiter email.
 
 ---
 
@@ -22,12 +22,12 @@ An enterprise-grade ATS automation and career intelligence platform engineered s
   - *Technical Skills*: Extracted and normalized against a 500+ tech taxonomy.
   - *Projects & Certifications*: Architecture descriptions, tech stacks, and accredited credentials.
 - **100-Point Profile Strength Scoring**: Calibrated multi-factor formula evaluating Skills (25%), Work Experience (25%), Education (15%), Basic Info (15%), Projects (10%), and Certifications (10%) across 4 readiness tiers: *All-Star* (85–100%), *Strong* (70–84%), *Moderate* (50–69%), and *Needs Improvement* (<50%).
-- **Hybrid Job Matching**: Matches candidate profiles against UK vacancies combining skill overlap (50%), title & seniority alignment (30%), and location/sponsorship feasibility (20%).
-- **Zero-Hallucination AI Resume Tailoring**: Powered by Groq LLM (`openai/gpt-oss-20b` with automated fallback to `llama-3.3-70b-versatile`). Features an invariant factual guardrail and metric verifier that prohibits inventing unlisted claims, employers, or metrics.
+- **Job Matching**: Rule-based. A job needs 4 shared skills, or a matching title plus 3, and must fit the candidate's years of experience. Skills match across word forms and synonyms. Scores run from 85 to 98 and order the results; they are not a calibrated probability of fit.
+- **AI Resume Tailoring with a Fact Check**: Uses a local Ollama model or Groq (`LLM_PROVIDER`). Rewritten lines that add numbers, technologies, employers, seniority or credentials missing from the resume are refused, and the original line is kept (`backend/claim_guard.py`). The check is rule-based and does not catch every unsupported claim, so review the result before sending it.
 - **Dual Publication Compilers**: Outputs ATS-optimized single-page PDFs via **XeLaTeX** and editable Microsoft Word documents via **python-docx**.
 - **Version Control & Rollback**: Every tailoring generation creates an immutable snapshot in `tailored_resume_versions` for side-by-side textual diffing and instant rollback.
 
-### 3. Autonomous Recruiter Email Agent (Pipeline 3)
+### 3. Recruiter Email Agent (Pipeline 3)
 - **Inbox Integration**: Connects via secure IMAP or OAuth2 (Gmail, Microsoft Outlook).
 - **6-Class Recruiter Communication Classifier**: Distinguishes between:
   1. *Interview Invitations*: Automatically advances application state to **Interviewing** and pre-drafts an availability response.
@@ -36,12 +36,12 @@ An enterprise-grade ATS automation and career intelligence platform engineered s
   4. *Job Offers*: Promotes status to **Offer Received** and parses compensation terms.
   5. *Rejection Notices*: Updates candidate pipeline statistics.
   6. *General Correspondence*.
-- **Inactivity Cadence Automation**: Flags applications with no recruiter reply after 7 to 10 business days and queues professional status inquiry drafts.
+- **Follow-up Reminders**: Flags applications with no recruiter reply after 7 to 10 business days and queues a follow-up draft.
 - **Human-in-the-Loop Safeguard**: No email is ever sent autonomously; candidates review, edit, and approve pre-drafted replies with a single click.
 
 ### 4. Cafy Agent • AI Career Analyst & Copilot (Chatbot)
 - **Conversational Career Assistant**: Accessible via an expandable slide-out dock on all screens (`/api/career-chat`).
-- **Evidence-Grounded Intelligence**: Analyzes candidate resume facts against real-time UK market evidence (`database_summary`, `top_skill_gaps`, `recommended_cards_summary`). Strictly bound to prevent hallucinations.
+- **Evidence-Grounded Intelligence**: Analyzes candidate resume facts against real-time UK market evidence (`database_summary`, `top_skill_gaps`, `recommended_cards_summary`). The prompt restricts answers to that evidence.
 - **Core Analytical Intents**:
   - *Strategy & Prioritization*: Recommends which UK roles to apply to first based on match quality and visa viability.
   - *Match Explanation*: Breaks down why a role scored 94% vs. 82%, identifying exact matched vs. missing skills.
@@ -68,7 +68,7 @@ An enterprise-grade ATS automation and career intelligence platform engineered s
 | **Backend Framework** | **FastAPI** (Python 3.13) | Asynchronous, high-throughput REST API with Pydantic validation |
 | **Frontend Framework** | **React 18** + **Vite 5** | Responsive single-page application with modern UI styling |
 | **Database** | **PostgreSQL** / **SQLite** | Multi-user relational persistence; local SQLite unless `DATABASE_URL` is set |
-| **Inference Engine** | **Groq API** | Ultra-fast inference with fallback cascade (`gpt-oss-20b`, `llama-3.3-70b`) |
+| **Inference Engine** | **Ollama** or **Groq** | Local model when Ollama is running, otherwise Groq (`gpt-oss-20b` by default) |
 | **Document Rendering** | **XeLaTeX** & **python-docx** | Publication-grade single-page PDFs and editable DOCX files |
 | **Authentication** | **Built-in accounts** (Argon2id + JWT) | Email/password sign-up and sign-in, short-lived access tokens, rotating HttpOnly refresh cookie |
 | **Testing** | **pytest** & **vitest** | Comprehensive unit, integration, and UI test coverage |
@@ -184,16 +184,24 @@ npm --prefix frontend run dev
 
 ---
 
+## 🛠️ Operations
+
+- **Scraping**: runs every 6 hours in server mode. On Vercel, `/api/cron` runs it daily and needs `CRON_SECRET`.
+- **Closed jobs**: a job missing from a board that was read in full is closed. Any job not confirmed for 14 days is closed too.
+- **Admin routes**: starting a scrape or adding a company needs a user id listed in `ADMIN_USER_IDS`. Company hosts are limited to the ATS vendors' domains.
+- **Local database**: `backend/cafy_jobs.db` is created on first run and is not kept in git, because it holds accounts and resumes.
+
 ## 🧪 Testing
 
 ### Backend Test Suite (Python)
 ```bash
+pip install -r requirements-dev.txt
 python -m pytest backend/tests
 ```
-Runs 80+ unit and integration tests covering:
+Runs the unit and integration tests (no network or API keys needed), covering:
 - Strict UK location normalizer & negative regex filters (`backend/tests/test_normalizer.py`)
 - Resume section parser, date ranges, and internship extraction (`backend/tests/test_resume_section_extraction.py`)
-- Zero-hallucination factual guardrails & compilation (`backend/tests/test_resume_generation.py`)
+- Fact check on AI rewrites, and compilation (`backend/tests/test_resume_generation.py`)
 - Profile strength 100-point formula & recommendation rankings (`backend/tests/test_recommendations.py`)
 - Auth token verification and tenant data isolation (`backend/tests/test_auth_isolation.py`)
 
@@ -213,15 +221,17 @@ cafy/
 │   ├── email_agent/             # Recruiter email monitor, IMAP/OAuth2 & 6-class classifier
 │   ├── job_applications/        # Application lifecycle service & auto-fill engine
 │   ├── job_intelligence/        # Company research, interview formats & evidence parsing
-│   ├── scrapers/                # 8 ATS scrapers (Greenhouse, Workday, Lever, Ashby, etc.)
+│   ├── scrapers/                # 9 ATS scrapers (Greenhouse, Workday, Lever, Ashby, etc.)
 │   │   ├── job_normalizer.py    # Strict UK geofilter & negative country guardrails
 │   │   ├── scraper_manager.py   # Rate limiting, deduplication & ingestion gate
 │   │   └── workday.py           # Network-level UK country facet filtering
 │   ├── templates/               # Jinja2 XeLaTeX templates for ATS-optimized PDFs
+│   ├── claim_guard.py           # Refuses AI-rewritten lines that add facts
+│   ├── llm.py                   # Ollama / Groq client
 │   ├── career_chat_service.py   # Evidence-grounded conversational AI chatbot engine
 │   ├── profile_strength_service.py # 100-point profile strength evaluation formula
-│   ├── recommendation_service.py   # Hybrid TF-IDF & skill overlap matching engine
-│   ├── resume_generation_service.py # AI resume tailoring & factual guardrail verifier
+│   ├── recommendation_service.py   # Rule-based skill, title and experience matching
+│   ├── resume_generation_service.py # AI resume tailoring and document export
 │   ├── resume_service.py        # Structured 6-section document parser (PDF & DOCX)
 │   ├── sponsor_service.py       # UK Home Office Licensed Sponsor register matching
 │   ├── user_store.py            # Per-user database persistence & context isolation
@@ -245,141 +255,6 @@ cafy/
 
 ---
 
-
-## ⚖️ License
-Proprietary enterprise software developed for Cafy Agent. All rights reserved.
-
-### 3. Environment Configuration
-Copy `.env.example` to `.env` in the project root:
-```bash
-cp .env.example .env
-```
-Fill in the essential configuration parameters:
-```ini
-# Core LLM API
-GROQ_API_KEY=gsk_your_groq_api_key_here
-
-# App Environment (development / production)
-APP_ENV=development
-PUBLIC_BASE_URL=http://127.0.0.1:8000
-CORS_ORIGINS=http://127.0.0.1:8000,http://localhost:5173
-
-# Database (leave unset for local SQLite; there is no built-in default database)
-DATABASE_URL=postgresql://user:pass@host:5432/dbname
-
-# Authentication: signs user sessions. Required in production (32+ characters).
-# Generate one with:  python -c "import secrets; print(secrets.token_urlsafe(48))"
-# In development it may be left unset (a temporary key is used and sessions end on restart).
-JWT_SECRET_KEY=
-
-# Guest login for testing: on by default in development (set false to hide it); never available in production
-ENABLE_GUEST_MODE=true
-```
-
-### 4. Frontend Setup
-```bash
-npm --prefix frontend install
-```
-
-### 5. Running the Application
-
-**Option A: Unified Server (Development & Production)**
-```bash
-python backend/run.py
-```
-* Backend API: `http://127.0.0.1:8000`
-* API Documentation (Swagger): `http://127.0.0.1:8000/docs`
-
-**Option B: Separate Frontend Dev Server (Hot Module Reload)**
-```bash
-# Terminal 1: Backend
-python backend/run.py
-
-# Terminal 2: Vite Dev Server
-npm --prefix frontend run dev
-```
-* Frontend Web App: `http://localhost:5173/`
-
----
-
-## 🔒 Authentication & Guest Mode
-
-- **Accounts**: Email and password sign-up/sign-in are served by the backend (`/api/auth/signup`, `/login`, `/refresh`, `/logout`, `/me`). Passwords are hashed with Argon2id. A session is a 15-minute access token (held only in browser memory) plus a rotating refresh token in an `HttpOnly`, `SameSite=Strict` cookie; replaying a used refresh token ends all of that user's sessions. Failed sign-ins are rate-limited. Every request to `/api` is scoped to the authenticated user's ID.
-- **Production**: the server refuses to start without `DATABASE_URL`, a strong `JWT_SECRET_KEY` and `EMAIL_AGENT_SECRET`. Password reset and email verification are not available yet (they need an outbound email service).
-- **Guest Mode**: A **Continue as Guest** button for testing, on by default in development and turned off with `ENABLE_GUEST_MODE=false`. The server tells the UI whether to show it (`GET /api/auth/config`) and refuses guests in production. All guests share one anonymous account, so never keep real data in it. Provides a clean, centered **Continue as Guest** button on the auth screen. Guest sessions start with a clean slate (no pre-loaded resumes) and persist across page refreshes via `sessionStorage`.
-
----
-
-## 🧪 Testing
-
-### Backend Test Suite (Python)
-```bash
-python -m pytest backend/tests
-```
-Runs 80+ unit and integration tests covering:
-- Strict UK location normalizer & negative regex filters (`backend/tests/test_normalizer.py`)
-- Resume section parser, date ranges, and internship extraction (`backend/tests/test_resume_section_extraction.py`)
-- Zero-hallucination factual guardrails & compilation (`backend/tests/test_resume_generation.py`)
-- Profile strength 100-point formula & recommendation rankings (`backend/tests/test_recommendations.py`)
-- Auth token verification and tenant data isolation (`backend/tests/test_auth_isolation.py`)
-
-### Frontend Test Suite (React / Vitest)
-```bash
-npm --prefix frontend test
-```
-Verifies React components, state transitions, match scoring, and resume editors.
-
----
-
-## 📁 Repository Structure
-
-```
-cafy/
-├── backend/
-│   ├── email_agent/             # Recruiter email monitor, IMAP/OAuth2 & 6-class classifier
-│   ├── job_applications/        # Application lifecycle service & auto-fill engine
-│   ├── job_intelligence/        # Company research, interview formats & evidence parsing
-│   ├── scrapers/                # 8 ATS scrapers (Greenhouse, Workday, Lever, Ashby, etc.)
-│   │   ├── job_normalizer.py    # Strict UK geofilter & negative country guardrails
-│   │   ├── scraper_manager.py   # Rate limiting, deduplication & ingestion gate
-│   │   └── workday.py           # Network-level UK country facet filtering
-│   ├── templates/               # Jinja2 XeLaTeX templates for ATS-optimized PDFs
-│   ├── career_chat_service.py   # Evidence-grounded conversational AI chatbot engine
-│   ├── profile_strength_service.py # 100-point profile strength evaluation formula
-│   ├── recommendation_service.py   # Hybrid TF-IDF & skill overlap matching engine
-│   ├── resume_generation_service.py # AI resume tailoring & factual guardrail verifier
-│   ├── resume_service.py        # Structured 6-section document parser (PDF & DOCX)
-│   ├── sponsor_service.py       # UK Home Office Licensed Sponsor register matching
-│   ├── user_store.py            # Per-user database persistence & context isolation
-│   └── main.py                  # FastAPI unified application entrypoint
-├── frontend/
-│   ├── src/
-│   │   ├── App.jsx              # Main React SPA (Directory, Tracker, Resume Studio)
-│   │   ├── AuthGate.jsx         # Sign in, Sign up, and Continue as Guest workflow
-│   │   ├── EmailAgentDashboard.jsx # Recruiter inbox sync & follow-up approval hub
-│   │   ├── JobIntelligence.jsx  # Interview stages & company research UI
-│   │   ├── MyApplications.jsx   # 5-stage Kanban application pipeline
-│   │   ├── ResumeEditor.jsx     # Live resume editor with real-time XeLaTeX preview
-│   │   └── auth.js              # Token management & guest mode session handling
-│   ├── css/                     # Enterprise design system & responsive styling
-│   └── extension/               # Chrome extension for automated ATS form filling
-├── api/                         # Vercel serverless entrypoint (api/index.py -> backend.main:app)
-├── docs/                        # PDFs, doc_assets/, notes, and doc generators
-├── vercel.json                  # Deployment config (must live at repo root)
-└── requirements.txt             # Python dependencies
-```
-
----
-
-## 📄 Client Documentation & Architecture Reports
-
-Comprehensive, publication-grade documentation artifacts are maintained in the repository:
-- **[Complete Backend Logic & Systems Manual](file:///C:/Users/vlela/.gemini/antigravity/brain/75d067f9-1e31-4512-b557-ebd599b1d95c/complete-backend-logic-manual.md)**: Conceptual walkthrough of every decision tree, formula, and state machine with Mermaid diagrams.
-- **[Features, Pipelines & UI Specification](file:///C:/Users/vlela/.gemini/antigravity/brain/75d067f9-1e31-4512-b557-ebd599b1d95c/cafy-agent-features-and-pipelines-specification.md)**: Complete client specification with embedded live UI screens for all 6 features.
-- **[UK Job Scraping & Geographic Containment Architecture](file:///C:/Users/vlela/.gemini/antigravity/brain/75d067f9-1e31-4512-b557-ebd599b1d95c/uk-ireland-scraping-architecture.md)**: 4-tier defensive isolation model guaranteeing strict UK-only vacancy containment.
-- **Compiled 7-Page Client Presentation PDF**: [`docs/cafy-agent-up-to-date-features-and-pipelines.pdf`](docs/cafy-agent-up-to-date-features-and-pipelines.pdf).
-
----
 
 ## ⚖️ License
 Proprietary enterprise software developed for Cafy Agent. All rights reserved.
