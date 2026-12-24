@@ -18,11 +18,10 @@ EXPERIENCE_REQUIREMENT_PATTERN = re.compile(
 
 def _job_experience_requirement(job: Dict[str, Any]) -> Tuple[Optional[int], Optional[int]]:
     text = f"{job.get('title', '')} {job.get('description', '')}"
-    requirements = list(EXPERIENCE_REQUIREMENT_PATTERN.finditer(text))
-    if not requirements:
+    match = EXPERIENCE_REQUIREMENT_PATTERN.search(text)
+    if not match:
         return None, None
 
-    match = requirements[0]
     min_raw = match.group("range_min") or match.group("minimum") or match.group("stated_minimum")
     if not min_raw:
         return None, None
