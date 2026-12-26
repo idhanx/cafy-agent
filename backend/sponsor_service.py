@@ -255,6 +255,14 @@ class VisaSponsorRegistry:
             matched_names.update(self.company_names_by_key.get(match_key, set()))
         return sorted(matched_names, key=str.casefold)
 
+    def find_similar_names(self, company: str, limit: int = 5) -> List[str]:
+        """Registered names that begin with ``company``. They may be unrelated employers, so never treat one as a match."""
+        prefix = normalize_company_name(company)
+        if len(prefix) < 3:
+            return []
+        names = {n for key, group in self.company_names_by_key.items() if key.startswith(prefix + " ") for n in group}
+        return sorted(names, key=lambda n: (len(n), n.casefold()))[:limit]
+
     def _contains_uk_place(self, text: str) -> bool:
         for part in re.split(r"[,;|•/&]+|\s+(?:or|and)\s+", text or "", flags=re.IGNORECASE):
             normalized_part = normalize_company_name(part.replace("-", " "))

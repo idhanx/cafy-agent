@@ -37,6 +37,7 @@ from .scheduler import ScrapingScheduler, store_platform_result
 from .resume_service import ResumeService
 from .recommendation_service import RecommendationService
 from .sponsor_service import VisaSponsorRegistry
+from . import career_agent, llm
 from .career_chat_service import CareerChatError, CareerChatService, build_career_context
 from .company_profiles import enrich_jobs_with_company_profiles
 from .resume_generation_service import ResumeGenerationError, ResumeGenerationService
@@ -878,6 +879,20 @@ def get_stats():
     return db.get_stats()
 
 
+def _career_chat_matches(resume: Dict[str, Any], jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Scored jobs for this resume, reusing the session's scores while every scored field is unchanged."""
+    active_resume = ACTIVE_SESSION.get("resume") or {}
+    score_inputs = ("summary", "skills", "experience", "education", "projects", "certifications", "years_of_experience")
+    same_profile = all(active_resume.get(key) == resume.get(key) for key in score_inputs)
+    if same_profile and ACTIVE_SESSION.get("last_matched_jobs"):
+        return ACTIVE_SESSION["last_matched_jobs"]
+    matched = rec_svc.recommend_jobs(resume, [dict(job) for job in jobs], min_score=0)
+    matched = _annotate_job_location_scope(enrich_jobs_with_company_profiles(sponsor_registry.annotate_jobs(matched)))
+    if same_profile:  # another profile's scores must not replace the signed-in user's own
+        ACTIVE_SESSION["last_matched_jobs"] = matched
+    return matched
+
+
 @app.post("/api/career-chat")
 def career_chat(request: CareerChatRequest):
     query = request.query.strip()
@@ -886,62 +901,39 @@ def career_chat(request: CareerChatRequest):
 
     resume = request.resume_data
 
-    # Cap at 1500 jobs for chat context — enough signal, avoids TF-IDF timeout
-    jobs = enrich_jobs_with_company_profiles(sponsor_registry.annotate_jobs(db.get_jobs(limit=1500)))
+    jobs = sponsor_registry.annotate_jobs(db.get_jobs(limit=5000))
+    history = [turn.model_dump() if hasattr(turn, "model_dump") else turn.dict() for turn in request.history[-8:]]
+    pipeline_job_ids = request.pipeline_job_ids[:300]
 
-    matched_jobs = []
-    if resume:
-        active_resume = ACTIVE_SESSION.get("resume") or {}
-        score_inputs = (
-            "summary",
-            "skills",
-            "experience",
-            "education",
-            "projects",
-            "certifications",
-            "years_of_experience",
-        )
-        same_profile = all(active_resume.get(key) == resume.get(key) for key in score_inputs)
-        # Reuse scores only when every field used by job-match analysis is unchanged.
-        if same_profile and ACTIVE_SESSION.get("last_matched_jobs"):
-            matched_jobs = ACTIVE_SESSION["last_matched_jobs"]
-        else:
-            matched_jobs = rec_svc.recommend_jobs(
-                resume,
-                [dict(job) for job in jobs],
-                min_score=0,
-            )
-            matched_jobs = enrich_jobs_with_company_profiles(sponsor_registry.annotate_jobs(matched_jobs))
-            matched_jobs = _annotate_job_location_scope(matched_jobs)
-            ACTIVE_SESSION["last_matched_jobs"] = matched_jobs
+    workspace = career_agent.Workspace(
+        jobs=jobs, resume=resume, saved_ids=pipeline_job_ids, focus_job_id=request.focus_job_id,
+        match=lambda: _career_chat_matches(resume, jobs) if resume else [],
+        find_sponsors=sponsor_registry.find_sponsor_names,
+        find_similar=sponsor_registry.find_similar_names, compare=analyze_profile_for_job,
+    )
+    evidence = {"profile_loaded": bool(resume), "analyzed_job_count": len(jobs), "pipeline_job_count": len(request.pipeline_job_ids)}
+    if not llm.provider():
+        raise HTTPException(status_code=503, detail="Career Analyst is not configured. Start Ollama or set GROQ_API_KEY.")
+    try:
+        result = career_agent.run(query, workspace, history)
+        return {"answer": result.answer, "job_cards": enrich_jobs_with_company_profiles(result.cards), "evidence": {
+            **evidence, "profile_match_count": len(workspace.matches) if workspace.matches_computed else None,
+            "tools_used": result.steps, "unverified_numbers": result.ungrounded}}
+    except career_agent.AgentError as error:
+        logger.warning("Career agent failed, using the fixed pipeline: %s", error)
 
     context, job_cards, intent = build_career_context(
-        query=query,
-        mode=request.mode,
-        resume=resume,
-        jobs=jobs,
-        matched_jobs=matched_jobs,
-        pipeline_job_ids=request.pipeline_job_ids[:300],
-        focus_job_id=request.focus_job_id,
+        query=query, mode=request.mode, resume=resume, jobs=jobs, matched_jobs=workspace.matches,
+        pipeline_job_ids=pipeline_job_ids, focus_job_id=request.focus_job_id,
     )
-    history = [turn.model_dump() if hasattr(turn, "model_dump") else turn.dict() for turn in request.history[-8:]]
-
     try:
         answer = career_chat_svc.answer(query, request.mode, context, job_cards, intent, history)
     except CareerChatError as error:
         status_code = 503 if "not configured" in str(error).casefold() else 502
         raise HTTPException(status_code=status_code, detail=str(error)) from error
+    return {"answer": answer, "job_cards": job_cards,
+            "evidence": {**evidence, "profile_match_count": len(workspace.matches), "tools_used": []}}
 
-    return {
-        "answer": answer,
-        "job_cards": job_cards,
-        "evidence": {
-            "profile_loaded": bool(resume),
-            "profile_match_count": len(matched_jobs),
-            "analyzed_job_count": len(jobs),
-            "pipeline_job_count": len(request.pipeline_job_ids),
-        },
-    }
 
 # Mount static frontend: prefer the Vite production build when present, otherwise
 # fall back to the source frontend directory during local development.
